@@ -2333,44 +2333,67 @@ document.addEventListener("keydown", function(e) {
 }); // okuyucu çift tetik koruması — kaydedilmez, sayfa yenilenince sıfırlanır
 
 // ============ OKUTMA SESİ ============
-// Okuyucunun kendi sesi atölyede duyulmadığı için her okutmada bilgisayarın hoparlöründen de ses çalınır:
+// Okuyucunun kendi sesi atölyede duyulmadığı için her okutmada cihazdan da ses çalınır:
 // başarılı → tek tiz "bip", hatalı → kalın "bıp-bıp". Açık/kapalı tercihi cihazda hatırlanır.
-let __sesCtx = null;
+// iPhone'da Web Audio sesi telefon sessiz moddayken ve kamera açılınca kesiliyordu; bu yüzden sesler
+// hazır WAV dosyası olarak <audio> ile çalınır ve ses oturumu "playback" yapılır (sessiz modda da duyulur).
+// Tarayıcı sesi ancak bir dokunuştan sonra açtığı için HER dokunuşta kilit yeniden açılır.
 let okutmaSesi = true;
 try { okutmaSesi = localStorage.getItem("raz-bip") !== "0"; } catch(e) {}
+function bipWav(notalar) {
+  const hz = 22050, uzunluk = Math.ceil(hz * Math.max.apply(null, notalar.map(n => n[1] + n[2])) + hz * 0.03);
+  const veri = new Int16Array(uzunluk);
+  notalar.forEach(([frekans, bas, sure]) => {
+    const i0 = Math.floor(bas * hz), n = Math.floor(sure * hz), kenar = Math.floor(0.008 * hz);
+    for (let i = 0; i < n; i++) {
+      const zarf = Math.min(1, i / kenar, (n - i) / kenar);
+      const kare = Math.sin(2 * Math.PI * frekans * i / hz) >= 0 ? 1 : -1;
+      veri[i0 + i] = Math.round(kare * zarf * 0.55 * 32767);
+    }
+  });
+  const tampon = new ArrayBuffer(44 + veri.length * 2), d = new DataView(tampon);
+  const yaz = (o, t) => { for (let i = 0; i < t.length; i++) d.setUint8(o + i, t.charCodeAt(i)); };
+  yaz(0, "RIFF"); d.setUint32(4, 36 + veri.length * 2, true); yaz(8, "WAVE"); yaz(12, "fmt ");
+  d.setUint32(16, 16, true); d.setUint16(20, 1, true); d.setUint16(22, 1, true); d.setUint32(24, hz, true);
+  d.setUint32(28, hz * 2, true); d.setUint16(32, 2, true); d.setUint16(34, 16, true); yaz(36, "data"); d.setUint32(40, veri.length * 2, true);
+  for (let i = 0; i < veri.length; i++) d.setInt16(44 + i * 2, veri[i], true);
+  let ikili = ""; const u8 = new Uint8Array(tampon);
+  for (let i = 0; i < u8.length; i++) ikili += String.fromCharCode(u8[i]);
+  return "data:audio/wav;base64," + btoa(ikili);
+}
+const __sesler = {};
 function sesHazirla() {
   try {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return null;
-    if (!__sesCtx) __sesCtx = new AC();
-    if (__sesCtx.state === "suspended") __sesCtx.resume();
-    return __sesCtx;
-  } catch(e) { return null; }
+    if (navigator.audioSession && navigator.audioSession.type !== "playback") navigator.audioSession.type = "playback";
+  } catch(e) {}
+  try {
+    if (!__sesler.ok) {
+      const kaynak = { ok: bipWav([[1900, 0, 0.13]]), hata: bipWav([[330, 0, 0.16], [220, 0.2, 0.26]]) };
+      // Art arda okumalarda ses kesilmesin diye her sesten 3 kopya sırayla çalınır
+      Object.keys(kaynak).forEach(t => { __sesler[t] = { i: 0, liste: [0, 1, 2].map(() => { const a = new Audio(kaynak[t]); a.preload = "auto"; return a; }) }; });
+    }
+    if (!__sesler.acik) {
+      // Dokunuş anında sessizce bir kez çalıp durdurmak, sonraki (dokunuşsuz) çalmalara izin verir
+      Object.values(__sesler).forEach(x => x.liste && x.liste.forEach(a => { a.muted = true; const pr = a.play(); if (pr && pr.then) pr.then(() => { a.pause(); a.currentTime = 0; a.muted = false; __sesler.acik = true; }).catch(() => { a.muted = false; }); }));
+    }
+  } catch(e) {}
 }
-// Tarayıcılar sesi ilk kullanıcı dokunuşundan/tuşundan sonra açar — ilk etkileşimde hazırla
-["pointerdown", "keydown"].forEach(ev => document.addEventListener(ev, sesHazirla, { once: true, capture: true }));
+["pointerdown", "touchend", "keydown"].forEach(ev => document.addEventListener(ev, sesHazirla, { capture: true, passive: true }));
 function bipCal(tur) {
   if (!okutmaSesi) return;
-  const ctx = sesHazirla(); if (!ctx) return;
   try {
-    const t0 = ctx.currentTime + 0.01;
-    const notalar = tur === "hata" ? [[330, 0, 0.16], [220, 0.2, 0.26]] : [[1900, 0, 0.13]];
-    notalar.forEach(([frekans, bas, sure]) => {
-      const o = ctx.createOscillator(), g = ctx.createGain();
-      o.type = "square"; o.frequency.value = frekans;
-      g.gain.setValueAtTime(0.0001, t0 + bas);
-      g.gain.exponentialRampToValueAtTime(0.6, t0 + bas + 0.01);
-      g.gain.setValueAtTime(0.6, t0 + bas + sure - 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + bas + sure);
-      o.connect(g); g.connect(ctx.destination);
-      o.start(t0 + bas); o.stop(t0 + bas + sure + 0.02);
-    });
+    if (!__sesler.ok) sesHazirla();
+    const x = __sesler[tur === "hata" ? "hata" : "ok"]; if (!x) return;
+    const a = x.liste[x.i]; x.i = (x.i + 1) % x.liste.length;
+    a.muted = false; a.currentTime = 0;
+    const pr = a.play(); if (pr && pr.catch) pr.catch(() => {});
   } catch(e) {}
 }
 function okutmaSesiDegistir() {
   okutmaSesi = !okutmaSesi;
   try { localStorage.setItem("raz-bip", okutmaSesi ? "1" : "0"); } catch(e) {}
-  render();
+  const kb = document.getElementById("kamera-ses"); if (kb) kb.textContent = okutmaSesi ? "🔊" : "🔇";
+  if (!__kamera) render();
   if (okutmaSesi) bipCal("ok");
 }
 
@@ -2381,7 +2404,10 @@ function okutmaSesiDegistir() {
 // Aynı etiket kameranın önünde dururken saniyede onlarca kez okunur — bu yüzden aynı kod ancak
 // kameranın görüşünden ÇIKIP (1,2 sn hiç görülmeyip) tekrar gelirse yeni bobin sayılır. Aynı kilolu iki
 // ayrı rulo bu sayede ikisi de sayılır, tek etiket ise bir kez.
-const KAMERA_AYNI_KOD_ARA = 1200;
+// Bir etiket kabul edilmeden önce en az 2 kez aynı okunmalı (tek karelik yanlış okumalar elenir).
+// Kabul edilen etiket görüşte kaldıkça (arada 1,5 sn'den uzun kopma olmadıkça) tekrar sayılmaz; listede zaten olan
+// bir etiket yeniden gelirse otomatik eklenmez, "aynı kilolu yeni rulo mu?" diye sorulur.
+const KAMERA_AYNI_KOD_ARA = 1500, KAMERA_TEYIT_ARA = 800;
 let __kamera = null;
 function zxingYukle() {
   if (window.ZXing) return Promise.resolve();
@@ -2396,7 +2422,7 @@ async function kameraOkuyucuAc(gi) {
   if (__kamera) return;
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { toast("Bu tarayıcı kameraya erişemiyor"); return; }
   sesHazirla();
-  const k = __kamera = { gi, sayac: 0, sonKod: null, sonGorulme: 0, calisiyor: true, motor: null, akis: null, zamanlayici: null };
+  const k = __kamera = { gi, sayac: 0, sonKod: null, sonGorulme: 0, adayKod: null, adayZaman: 0, soru: null, eklenenler: [], calisiyor: true, motor: null, akis: null, zamanlayici: null };
   const ov = document.createElement("div");
   ov.id = "kamera-ov";
   ov.style.cssText = "position:fixed;inset:0;background:#000;z-index:900;display:flex;flex-direction:column";
@@ -2404,11 +2430,13 @@ async function kameraOkuyucuAc(gi) {
   ov.innerHTML = '<div style="padding:10px 14px;background:#14151F;color:#fff;display:flex;align-items:center;gap:10px">'
       + '<div style="flex:1;min-width:0"><div style="font-weight:800;font-size:15px">📷 Kamerayla okut — Ürün ' + (gi + 1) + '</div>'
       + '<div style="font-size:12px;color:#A79ECF;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + (m ? esc(mamulEtiket(m)) : "ürün seçilmedi") + '</div></div>'
+      + '<button id="kamera-ses" class="chip" style="font-size:18px;padding:6px 12px" title="Okutma sesi" onclick="okutmaSesiDegistir()">' + (okutmaSesi ? "🔊" : "🔇") + '</button>'
       + '</div>'
     + '<div style="position:relative;flex:1;overflow:hidden;display:flex;align-items:center;justify-content:center">'
       + '<video id="kamera-video" playsinline muted autoplay style="width:100%;height:100%;object-fit:cover"></video>'
       + '<div style="position:absolute;left:8%;right:8%;top:38%;height:24%;border:3px solid rgba(74,222,128,.9);border-radius:12px;box-shadow:0 0 0 9999px rgba(0,0,0,.35)"></div>'
       + '<div id="kamera-flash" style="position:absolute;inset:0;background:#4ADE80;opacity:0;transition:opacity .25s;pointer-events:none"></div>'
+      + '<div id="kamera-soru" style="display:none;position:absolute;left:12px;right:12px;bottom:12px;background:#14151F;border:2px solid #FBBF24;border-radius:14px;padding:14px;color:#fff"></div>'
     + '</div>'
     + '<div style="padding:10px 14px 16px;background:#14151F;color:#fff">'
       + '<div id="kamera-durum" style="font-size:13px;color:#A79ECF;margin-bottom:4px">Kamera açılıyor…</div>'
@@ -2418,6 +2446,7 @@ async function kameraOkuyucuAc(gi) {
       + '<span style="font-size:13px">Ürün ' + (gi + 1) + ' toplam: <b id="kamera-grup-adet">' + tartimGrupOzetHesapla(g).adet + '</b> bobin</span>'
       + '<span style="font-size:20px;font-weight:800">Toplam: <span id="kamera-grup-kg">' + fmtKg(tartimGrupOzetHesapla(g).brutT) + '</span> kg</span></div>'
       + '<div style="display:flex;gap:8px;margin-top:10px">'
+      + '<button id="kamera-geri" class="btn" style="display:none;flex:0 0 auto;width:auto;padding:0 14px;background:#2A2C3A" onclick="kameraSonuGeriAl()">↩ Son okumayı sil</button>'
       + '<button id="kamera-isik" class="btn" style="display:none;flex:0 0 auto;width:auto;padding:0 20px;background:#2A2C3A" onclick="kameraIsik()">🔦 Işık</button>'
       + '<button class="btn" style="flex:1;background:var(--green)" onclick="kameraKapat()">✓ Bitti</button></div>'
     + '</div>';
@@ -2482,31 +2511,85 @@ async function kameraOkuyucuAc(gi) {
   };
   dongu();
 }
+function kameraDurum(metin, hataMi) {
+  const el = document.getElementById("kamera-durum"); if (!el) return;
+  el.textContent = metin; el.style.color = hataMi ? "#F87171" : "#A79ECF";
+  clearTimeout(kameraDurum.z);
+  if (hataMi) kameraDurum.z = setTimeout(() => { el.textContent = "Etiketteki barkodu yeşil çerçevenin içine getir — art arda okutabilirsin"; el.style.color = "#A79ECF"; }, 3500);
+}
 function kameraKodGeldi(kod) {
-  const k = __kamera; if (!k) return;
+  const k = __kamera; if (!k || k.soru) return;
   const simdi = Date.now();
-  const ayni = kod === k.sonKod && (simdi - k.sonGorulme) < KAMERA_AYNI_KOD_ARA;
-  k.sonGorulme = simdi;
-  if (ayni) return; // aynı etiket hâlâ kameranın önünde
-  k.sonKod = kod;
-  const once = tartimOzetHesapla().adet;
+  // Terazi etiketleri 2 ile başlar (27…). Başka barkodlar (ürün kutusu vb.) ya da yanlış okumalar yok sayılır.
+  if (!/^2\d{12}$/.test(kod)) { kameraDurum("Bu barkod terazi etiketi değil — tartım etiketini okut", true); return; }
+  if (kod === k.sonKod && (simdi - k.sonGorulme) < KAMERA_AYNI_KOD_ARA) { k.sonGorulme = simdi; return; } // aynı etiket hâlâ önde
+  // Teyit: aynı kod kısa süre içinde ikinci kez okunmadan kabul edilmez
+  if (kod !== k.adayKod || (simdi - k.adayZaman) > KAMERA_TEYIT_ARA) { k.adayKod = kod; k.adayZaman = simdi; return; }
+  k.adayKod = null;
+  k.sonKod = kod; k.sonGorulme = simdi;
+  const g = tartim.gruplar[k.gi];
+  const onceki = g.satirlar.findIndex(x => x.kod === kod);
+  if (onceki >= 0) { kameraSor(kod, onceki); return; }
+  kameraEkle(kod, false);
+}
+function kameraEkle(kod, onayli) {
+  const k = __kamera; if (!k) return;
   __tartimSonOkut = null; // okuyucunun çift tetik koruması kamera için geçerli değil
-  tartimGir(k.gi, kod);
-  const eklendi = tartimOzetHesapla().adet > once;
-  if (eklendi) {
+  const sonuc = tartimGir(k.gi, kod, { kamera: true, tekrarOnay: onayli }) || {};
+  const g = tartim.gruplar[k.gi];
+  if (sonuc.ok) {
     k.sayac++;
-    const g = tartim.gruplar[k.gi], son = g.satirlar[g.satirlar.length - 1];
-    const s = document.getElementById("kamera-sayac"); if (s) s.textContent = k.sayac;
-    const goz = tartimGrupOzetHesapla(g);
-    const ga = document.getElementById("kamera-grup-adet"); if (ga) ga.textContent = goz.adet;
-    const gk = document.getElementById("kamera-grup-kg"); if (gk) gk.textContent = fmtKg(goz.brutT);
-    const e = document.getElementById("kamera-son"); if (e) e.textContent = "✓ " + fmtKg(son.brut) + " kg";
+    k.eklenenler.push(g.satirlar[g.satirlar.length - 1]);
+    kameraSayaclar();
+    const e = document.getElementById("kamera-son"); if (e) e.textContent = "✓ " + fmtKg(sonuc.kg) + " kg";
     const f = document.getElementById("kamera-flash"); if (f) { f.style.opacity = ".35"; setTimeout(() => { f.style.opacity = "0"; }, 180); }
     try { if (navigator.vibrate) navigator.vibrate(60); } catch (e2) {}
   } else {
-    const e = document.getElementById("kamera-son"); if (e) e.textContent = "";
+    if (sonuc.hata) kameraDurum(sonuc.hata, true);
     try { if (navigator.vibrate) navigator.vibrate([60, 60, 60]); } catch (e2) {}
   }
+}
+function kameraSayaclar() {
+  const k = __kamera; if (!k) return;
+  const g = tartim.gruplar[k.gi], goz = tartimGrupOzetHesapla(g);
+  const s = document.getElementById("kamera-sayac"); if (s) s.textContent = k.sayac;
+  const ga = document.getElementById("kamera-grup-adet"); if (ga) ga.textContent = goz.adet;
+  const gk = document.getElementById("kamera-grup-kg"); if (gk) gk.textContent = fmtKg(goz.brutT);
+  const gb = document.getElementById("kamera-geri"); if (gb) gb.style.display = k.eklenenler.length ? "block" : "none";
+}
+// Listede zaten olan etiket: aynı kilolu başka bir rulo olabilir (etikette sıra no yok) ya da aynı etiket iki kez okutuldu
+function kameraSor(kod, onceki) {
+  const k = __kamera; if (!k) return;
+  const g = tartim.gruplar[k.gi], x = g.satirlar[onceki];
+  k.soru = kod;
+  bipCal("hata");
+  try { if (navigator.vibrate) navigator.vibrate([80, 60, 80]); } catch (e) {}
+  const el = document.getElementById("kamera-soru"); if (!el) return;
+  el.innerHTML = '<div style="font-weight:800;font-size:15px;margin-bottom:4px">⚠ Bu etiket zaten okundu</div>'
+    + '<div style="font-size:13.5px;margin-bottom:12px;color:#ddd">' + (onceki + 1) + '. bobin, <b>' + fmtKg(x.brut) + ' kg</b>. Aynı kilolu <b>başka bir rulo</b> mu, yoksa aynı etiketi tekrar mı okuttun?</div>'
+    + '<div style="display:flex;gap:8px"><button class="btn" style="flex:1;background:#2A2C3A" onclick="kameraSoruCevap(false)">Aynı etiket — atla</button>'
+    + '<button class="btn" style="flex:1;background:var(--green)" onclick="kameraSoruCevap(true)">➕ Başka rulo, ekle</button></div>';
+  el.style.display = "block";
+}
+function kameraSoruCevap(ekle) {
+  const k = __kamera; if (!k || !k.soru) return;
+  const kod = k.soru;
+  const el = document.getElementById("kamera-soru"); if (el) el.style.display = "none";
+  if (ekle) kameraEkle(kod, true);
+  else kameraDurum("Atlandı — bu etiket zaten listede", false);
+  k.soru = null;
+  k.sonKod = kod; k.sonGorulme = Date.now(); // cevaptan sonra aynı etiket önde kalırsa yeniden sorma
+}
+function kameraSonuGeriAl() {
+  const k = __kamera; if (!k || !k.eklenenler.length) return;
+  const satir = k.eklenenler.pop(), g = tartim.gruplar[k.gi];
+  const i = g.satirlar.lastIndexOf(satir);
+  if (i >= 0) g.satirlar.splice(i, 1);
+  k.sayac = Math.max(0, k.sayac - 1);
+  tartimKaydet();
+  kameraSayaclar();
+  const e = document.getElementById("kamera-son"); if (e) e.textContent = "↩ " + fmtKg(satir.brut) + " kg silindi";
+  k.sonKod = null;
 }
 function kameraIsik() {
   const k = __kamera; if (!k || !k.akis) return;
@@ -2522,8 +2605,23 @@ function kameraKapat() {
   if (k && k.sayac) toast("✓ Kamerayla " + k.sayac + " bobin okundu");
 }
 
-function tartimGir(gi, deger) {
+// Okunan kilo bu ürünün diğer bobinlerinden çok farklıysa (ör. 11 kg'lık bobinler arasında 440 kg) yanlış okumadır.
+// Karşılaştırma: listede en az 3 bobin varsa onların ortancası (×3 / ÷3), yoksa ürünün stok kg/bobin değeri (×8 / ÷8).
+function tartimSupheliKg(gi, v) {
+  const g = tartim.gruplar[gi]; if (!g) return null;
+  const kgler = g.satirlar.map(x => x.brut).filter(x => x > 0).sort((a, b) => a - b);
+  let ref = 0, kat = 8;
+  if (kgler.length >= 3) { ref = kgler[Math.floor(kgler.length / 2)]; kat = 3; }
+  else { const m = data.mamul[parseInt(g.stokIdx)]; ref = m && m.kgBobin > 0 ? m.kgBobin : 0; }
+  if (!ref || (v <= ref * kat && v >= ref / kat)) return null;
+  return "Şüpheli okuma: " + fmtKg(v) + " kg (bu üründe bobinler ~" + fmtKg(ref) + " kg). Eklenmedi — etiketi tekrar okut; kilo gerçekten buysa elle yaz.";
+}
+// secenek.kamera: kameradan geliyor (kutuya odaklanma yok). secenek.tekrarOnay: aynı etiketin yeni bir rulo olduğu onaylandı.
+// Döner: { ok: true, kg } ya da { ok: false, hata }
+function tartimGir(gi, deger, secenek) {
+  secenek = secenek || {};
   const ham = String(deger).trim();
+  let kod = null, tekrar = false;
   // Kamerayla okuturken kutuya odaklanılmaz (telefonda klavye açılmasın)
   const temizleOdakla = () => setTimeout(() => {
     const inp = document.getElementById("t-brut-"+gi);
@@ -2533,33 +2631,41 @@ function tartimGir(gi, deger) {
   if (/^\d{13}$/.test(ham)) {
     // Barkod okundu
     const c = barkodCoz(ham);
-    if (c.hata) { bipCal("hata"); toast(c.hata); temizleOdakla(); return; }
-    if (!(c.kg > 0)) { bipCal("hata"); toast("Barkodda kilo yok (0 kg) — ağırlık varken basılan etiketi okut"); temizleOdakla(); return; }
+    if (c.hata) { bipCal("hata"); toast(c.hata); temizleOdakla(); return { ok: false, hata: c.hata }; }
+    if (!(c.kg > 0)) { bipCal("hata"); toast("Barkodda kilo yok (0 kg) — ağırlık varken basılan etiketi okut"); temizleOdakla(); return { ok: false, hata: "Barkodda kilo yok" }; }
     // Çift tetik koruması: okuyucu tek tetikte aynı okumayı bazen iki kez gönderir — bu MİLİSANİYELER
     // içinde olur. Süre 0,4 sn tutuldu ki seri okutmada aynı kiloda GERÇEK ikinci bir rulo asla yutulmasın.
-    if (__tartimSonOkut && __tartimSonOkut.kod === ham && (Date.now() - __tartimSonOkut.zaman) < 400) { temizleOdakla(); return; }
+    if (__tartimSonOkut && __tartimSonOkut.kod === ham && (Date.now() - __tartimSonOkut.zaman) < 400) { temizleOdakla(); return { ok: false, hata: "" }; }
+    const supheli = tartimSupheliKg(gi, c.kg);
+    if (supheli) { bipCal("hata"); toast(supheli); temizleOdakla(); return { ok: false, hata: supheli }; }
     __tartimSonOkut = { kod: ham, zaman: Date.now() };
-    v = c.kg;
-    bipCal("ok");
-    toast("✓ Barkod: " + fmtKg(v) + " kg");
+    v = c.kg; kod = ham;
+    // Aynı etiket bu listede zaten var: kamerada önceden sorulur; okuyucuda eklenir ama satır işaretlenir
+    tekrar = !secenek.tekrarOnay && tartim.gruplar[gi].satirlar.some(x => x.kod === ham);
+    bipCal(tekrar ? "hata" : "ok");
+    toast(tekrar ? "⚠ Bu etiket listede zaten vardı (" + fmtKg(v) + " kg) — çift okutma olabilir, kontrol et" : "✓ Barkod: " + fmtKg(v) + " kg");
   } else if (/^\d{8,}$/.test(ham)) {
     // 8+ haneli düz sayı kilo olamaz: okuyucu barkodu eksik/fazla göndermiş demektir (ör. Mac'te hane kaçırma).
     // Kilo diye eklenirse listeye devasa bir değer girer — reddet, ne okunduğunu göster.
     bipCal("hata");
     toast("Barkod eksik/hatalı okundu: " + ham.length + " hane geldi (13 olmalı) — \"" + ham + "\". Tekrar okut.");
     temizleOdakla();
-    return;
+    return { ok: false, hata: "Barkod eksik okundu" };
   } else {
     v = parseTL(ham);
-    if (isNaN(v) || v <= 0) { bipCal("hata"); toast("Geçerli kg girin ya da barkod okutun" + (ham ? " (okunan: \"" + ham.slice(0, 20) + "\")" : "")); temizleOdakla(); return; }
+    if (isNaN(v) || v <= 0) { bipCal("hata"); toast("Geçerli kg girin ya da barkod okutun" + (ham ? " (okunan: \"" + ham.slice(0, 20) + "\")" : "")); temizleOdakla(); return { ok: false, hata: "Geçersiz kg" }; }
   }
-  tartim.gruplar[gi].satirlar.push({brut: v});
+  const satir = { brut: v };
+  if (kod) satir.kod = kod;
+  if (tekrar) satir.tekrar = true;
+  tartim.gruplar[gi].satirlar.push(satir);
   tartimKaydet();
   // Seri okutmada tam render YAPILMAZ: render imleci kutudan söküyor ve ~30ms'lik boşlukta gelen
   // okumalar kayboluyordu (cihaz öter, panel duymaz). Bunun yerine tablo/sayaçlar yerinde güncellenir,
   // imleç kutudan hiç çıkmaz. Tablo DOM'da yoksa (beklenmedik durum) bir kez tam render'a düşülür.
   if (!tartimSatirEkleDom(gi, v)) render();
   temizleOdakla();
+  return { ok: true, kg: v };
 }
 
 // Yeni satırı ve toplamları ekranı yeniden çizmeden işler — başarılıysa true döner.
@@ -2569,7 +2675,7 @@ function tartimSatirEkleDom(gi, v) {
   const g = tartim.gruplar[gi];
   const i = g.satirlar.length - 1;
   const tr = document.createElement("tr");
-  tr.innerHTML = '<td>' + (i + 1) + '</td><td class="num">' + fmtKg(v) + '</td><td style="text-align:right"><button class="sil-x" onclick="tartimSatirSil(' + gi + ',' + i + ')">×</button></td>';
+  tr.innerHTML = '<td>' + (i + 1) + '</td><td class="num">' + fmtKg(v) + (g.satirlar[i].tekrar ? ' <span style="color:var(--amber)">⚠ aynı etiket?</span>' : '') + '</td><td style="text-align:right"><button class="sil-x" onclick="tartimSatirSil(' + gi + ',' + i + ')">×</button></td>';
   tbl.appendChild(tr);
   const oz = tartimOzetHesapla();
   const eAdet = document.getElementById("t-kpi-adet"); if (eAdet) eAdet.textContent = oz.adet;
@@ -2913,7 +3019,7 @@ function rTartim() {
     // Tablo boşken de çizilir: ilk okutma dahil hiçbir okutma tam render gerektirmesin diye (imleç kutudan çıkmaz)
     html += '<div class="scroll" style="margin-top:10px"><table><tbody id="t-tbl-'+gi+'"><tr><th>#</th><th class="num">Kg</th><th></th></tr>';
     g.satirlar.forEach((s,i) => {
-      html += '<tr><td>'+(i+1)+'</td><td class="num">'+fmtKg(s.brut)+'</td><td style="text-align:right"><button class="sil-x" onclick="tartimSatirSil('+gi+','+i+')">×</button></td></tr>';
+      html += '<tr><td>'+(i+1)+'</td><td class="num">'+fmtKg(s.brut)+(s.tekrar?' <span style="color:var(--amber)">⚠ aynı etiket?</span>':'')+'</td><td style="text-align:right"><button class="sil-x" onclick="tartimSatirSil('+gi+','+i+')">×</button></td></tr>';
     });
     html += '</tbody></table></div>';
     html += '</div>';
