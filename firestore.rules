@@ -13,6 +13,16 @@ service cloud.firestore {
         ];
     }
 
+    // PERSONEL: sadece Tartım ekranını kullanır. Yalnızca ürün listesini (mamul) OKUYABİLİR;
+    // satış, kasa, hareket, müşteri vb. hiçbir veriyi okuyamaz, hiçbir şey yazamaz.
+    // Personel kullanıcı adını buraya ekle: kullanıcı adı "depo" ise 'depo@razpanel.local'
+    function personel() {
+      return request.auth != null
+        && request.auth.token.email in [
+          'depo@razpanel.local'
+        ];
+    }
+
     // Eski tek-belge veri (raz/data) yeni düzene taşındı; yedek olarak sadece okunur.
     // Sayfası eski sürümde açık kalmış bir cihaz buraya yazamasın diye yazma kapalı.
     match /raz/{belge} {
@@ -23,6 +33,17 @@ service cloud.firestore {
     // Asıl veri: her kayıt ayrı belge
     match /raz2/{id} {
       allow read, write: if yetkili();
+      allow read: if personel() && resource.data.k == 'mamul';
+    }
+
+    // Personelin onaya gönderdiği tartımlar. Personel sadece kendi adına "bekliyor" durumunda gönderir ve
+    // yalnızca kendi gönderdiklerini görür; değiştiremez/silemez. Yönetici hepsini görür, onaylar/reddeder.
+    match /raz_tartim_onay/{id} {
+      allow read, update, delete: if yetkili();
+      allow create: if (personel() || yetkili())
+        && request.resource.data.gonderen == request.auth.token.email
+        && request.resource.data.durum == 'bekliyor';
+      allow read: if personel() && resource.data.gonderen == request.auth.token.email;
     }
 
     // İşlem geçmişi: eklenebilir ve okunabilir; kimse silemez ya da değiştiremez
