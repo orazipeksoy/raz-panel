@@ -52,9 +52,13 @@ Panelin bu sürümü verileri ilk açılışta otomatik olarak yeni düzene taş
 
 ## Personel girişi (sadece Tartım)
 Personel kendi kullanıcı adıyla girince panelde **sadece Tartım ekranını** görür: bobin tartar, kamera/okuyucuyla
-okutur, tartım fişini yazdırır ya da PDF olarak paylaşır. Kasa, satışlar, hareketler, müşteriler, stok adetleri
+okutur ve **"📨 Onaya Gönder"** ile tartımı yöneticiye yollar (PDF/yazdırma personelde yok). Gönderilen tartım
+yöneticinin Tartım sekmesinde **"Onay Bekleyen Tartımlar"** olarak görünür; "Onayla ve Aç" ile açılıp oradan
+yazdırılır, PDF alınır, satışa aktarılır ya da stoğa eklenir. Personel kendi gönderdiklerinin durumunu
+(bekliyor / onaylandı / reddedildi) görür. Kasa, satışlar, hareketler, müşteriler, stok adetleri
 dışındaki hiçbir veri ona gelmez; veritabanı da bu kullanıcıya sadece ürün listesini okuma izni verir, hiçbir şey
-yazdırmaz. "Satış Kaydına Aktar" ve "Stoğa Ekle" düğmeleri personelde görünmez (bunları sen yaparsın).
+yazdırmaz. "Satış Kaydına Aktar" ve "Stoğa Ekle" düğmeleri personelde görünmez (bunları sen yaparsın). Personel onay kutusuna
+sadece kendi adına yeni tartım ekleyebilir, gönderdiğini değiştiremez/silemez, başkalarınınkini göremez.
 
 1. **Authentication → Users → Add user**: ör. `depo@razpanel.local` ve bir şifre (personel panelde `depo` yazıp girer).
 2. **Firestore Database → Rules**: bu depodaki güncel `firestore.rules` içeriğini yapıştır.

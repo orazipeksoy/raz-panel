@@ -36,6 +36,16 @@ service cloud.firestore {
       allow read: if personel() && resource.data.k == 'mamul';
     }
 
+    // Personelin onaya gönderdiği tartımlar. Personel sadece kendi adına "bekliyor" durumunda gönderir ve
+    // yalnızca kendi gönderdiklerini görür; değiştiremez/silemez. Yönetici hepsini görür, onaylar/reddeder.
+    match /raz_tartim_onay/{id} {
+      allow read, update, delete: if yetkili();
+      allow create: if (personel() || yetkili())
+        && request.resource.data.gonderen == request.auth.token.email
+        && request.resource.data.durum == 'bekliyor';
+      allow read: if personel() && resource.data.gonderen == request.auth.token.email;
+    }
+
     // İşlem geçmişi: eklenebilir ve okunabilir; kimse silemez ya da değiştiremez
     match /raz_gunluk/{id} {
       allow read, create: if yetkili();
