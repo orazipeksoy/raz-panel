@@ -49,3 +49,19 @@ Panelin bu sürümü verileri ilk açılışta otomatik olarak yeni düzene taş
    **kullanıcı listesini kendi listenizle tekrar doldurun**, Publish.
    Bu kurallarla işlem geçmişi kimse tarafından silinemez/değiştirilemez ve eski veri belgesine
    artık yazılamaz.
+
+## Personel girişi (sadece Tartım)
+Personel kendi kullanıcı adıyla girince panelde **sadece Tartım ekranını** görür: bobin tartar, kamera/okuyucuyla
+okutur, tartım fişini yazdırır ya da PDF olarak paylaşır. Kasa, satışlar, hareketler, müşteriler, stok adetleri
+dışındaki hiçbir veri ona gelmez; veritabanı da bu kullanıcıya sadece ürün listesini okuma izni verir, hiçbir şey
+yazdırmaz. "Satış Kaydına Aktar" ve "Stoğa Ekle" düğmeleri personelde görünmez (bunları sen yaparsın).
+
+1. **Authentication → Users → Add user**: ör. `depo@razpanel.local` ve bir şifre (personel panelde `depo` yazıp girer).
+2. **Firestore Database → Rules**: bu depodaki güncel `firestore.rules` içeriğini yapıştır.
+   - `yetkili()` listesine **kendi** kullanıcılarını yaz (eskisi gibi).
+   - `personel()` listesine personel kullanıcılarını yaz, ör. `'depo@razpanel.local'`. Birden fazlaysa virgülle:
+     `'depo@razpanel.local', 'ahmet@razpanel.local'`
+   - **Publish**.
+3. Personelin telefonunda paneli aç, personel kullanıcı adıyla gir. Üstte "Personel girişi — sadece tartım" yazar.
+
+Bir personelin erişimini kapatmak için: Users'tan hesabını sil ve `personel()` listesinden çıkar.

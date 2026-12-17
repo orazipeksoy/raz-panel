@@ -134,6 +134,7 @@ input:focus, select:focus { outline: 3px solid rgba(33,121,196,.15); border-colo
 .uyari-ikon { font-size: 16px; }
 .chip { border: 1.5px solid var(--line); background: #1B1D28; color: var(--mut); font-size: 13px; font-weight: 700; padding: 10px 16px; border-radius: 20px; cursor: pointer; white-space: nowrap; min-height: 40px; }
 .chip.on { background: var(--navy); border-color: var(--navy); color: #fff; }
+body.personel-modu .hdr-right, body.personel-modu .hdr-meta .rst:not(.cikis-btn), body.personel-modu .personel-gizle { display: none !important; }
 .fk-eksik { border-color: var(--red) !important; background: #2A1A1E !important; }
 .chips { display: flex; gap: 7px; overflow-x: auto; margin-bottom: 12px; padding-bottom: 2px; }
 .bar-row { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; font-size: 12px; }
@@ -265,7 +266,7 @@ tr { transition: background-color .1s ease; }
     <span id="tarih-goster" style="color:#A79ECF;font-size:11px"></span>
     <span id="surum-goster" style="color:#7E76A8;font-size:11px"></span>
     <span style="flex:1"></span>
-    <button class="rst" onclick="disaAktar()" style="background:rgba(201,162,39,.15);border-color:#C9A227;color:#F0DFA0">⬇ Excel’e Aktar</button><button class="rst" onclick="aylikRaporSec()" style="background:rgba(158,147,240,.15);border-color:#9E93F0;color:#D6D2F7">📅 Aylık Rapor</button><button class="rst" onclick="cikisYap()">Çıkış</button>
+    <button class="rst" onclick="disaAktar()" style="background:rgba(201,162,39,.15);border-color:#C9A227;color:#F0DFA0">⬇ Excel’e Aktar</button><button class="rst" onclick="aylikRaporSec()" style="background:rgba(158,147,240,.15);border-color:#9E93F0;color:#D6D2F7">📅 Aylık Rapor</button><button class="rst cikis-btn" onclick="cikisYap()">Çıkış</button>
   </div>
 </header>
 <nav id="nav"></nav>
@@ -560,6 +561,28 @@ window.__raz2Hazirla = async function() {
     console.error("Açılış hatası:", e);
     return { ok: false, error: kod + ": " + ((e && e.message) || String(e)) };
   }
+};
+// PERSONEL (sadece tartım) girişi: Firestore kuralları bu kullanıcılara yalnızca ürün (mamul) belgelerini
+// okuma izni verir; satış, kasa, hareket vb. hiçbir belge okunamaz/yazılamaz. Ürün listesi canlı dinlenir.
+window.__raz2PersonelHazirla = function() {
+  return new Promise(coz => {
+    let ilk = true;
+    const cevir = snap => {
+      const liste = [];
+      snap.forEach(b => { const d = b.data(); if (d.t === "e") liste.push({ id: b.id, s: d.s || 0, j: d.j }); });
+      return liste.sort((a, b) => (a.s - b.s) || (a.id < b.id ? -1 : 1))
+        .map(d => { try { return JSON.parse(d.j); } catch(e) { return null; } }).filter(Boolean);
+    };
+    try {
+      onSnapshot(query(collection(db, KOLEKSIYON), where("k", "==", "mamul")), snap => {
+        if (ilk) {
+          if (snap.metadata.fromCache && snap.empty) return; // önbellek boş — sunucuyu bekle
+          ilk = false; coz({ ok: true, mamul: cevir(snap) }); return;
+        }
+        if (window.__raz2PersonelDegisti) { try { window.__raz2PersonelDegisti(cevir(snap)); } catch(e) { console.error(e); } }
+      }, err => { if (ilk) { ilk = false; coz({ ok: false, error: (err && err.code) || String(err) }); } });
+    } catch(e) { coz({ ok: false, error: (e && e.code) || String(e) }); }
+  });
 };
 window.__raz2Kaydet = kaydet;
 window.__raz2KullaniciAdi = kullaniciAdi;
@@ -907,9 +930,20 @@ function saglaId(d) {
 }
 
 let bulutHazir = false; // bulut verisi yüklenmeden buluta yazılmaz (bayat/başlangıç verisi asla gönderilmez)
+// Personel modunda kullanılan boş veri kalıbı (sadece ürün listesi buluttan gelir)
+function personelBosVeri(mamul) { return saglaId({ hareketler: [], mamul: mamul || [], hammadde: [], fiyatlar: [], krediler: [], notlar: [] }); }
+let __personelModu = false;
+try { __personelModu = localStorage.getItem("raz-rol") === "personel"; } catch(e) {}
+function personelModuAyarla(acik) {
+  __personelModu = acik;
+  try { if (acik) localStorage.setItem("raz-rol", "personel"); else localStorage.removeItem("raz-rol"); } catch(e) {}
+  document.body.classList.toggle("personel-modu", acik);
+  if (acik) tab = "tartim";
+}
 async function load() {
   bulutHazir = false;
-  try {
+  if (__personelModu) { personelModuAyarla(true); data = personelBosVeri([]); }
+  else try {
     const raw = localStorage.getItem("raz-data-v1");
     data = raw ? saglaId(JSON.parse(raw)) : saglaId(JSON.parse(JSON.stringify(SEED)));
   } catch(e) { data = saglaId(JSON.parse(JSON.stringify(SEED))); }
@@ -921,12 +955,21 @@ async function load() {
     const sonuc = await Promise.race([window.__raz2Hazirla(), zamanAsimi]);
     if (!sonuc.ok) {
       // Okuma HATASI — asla üstüne yazma, sadece uyar
+      if (/permission-denied|insufficient permissions/i.test(sonuc.error || "")) {
+        // Tam yetki yok — personel (sadece tartım) kullanıcısı mı?
+        const pr = window.__raz2PersonelHazirla ? await window.__raz2PersonelHazirla() : { ok: false };
+        if (pr.ok) { personelModuBaslat(pr.mamul); return; }
+        personelModuAyarla(false);
+        showSyncBadge("off");
+        erisimYokUyarisi();
+        return;
+      }
       showSyncBadge("off");
       toast("Buluta erişilemedi: " + (sonuc.error || "bilinmeyen hata"));
-      if (/permission-denied|insufficient permissions/i.test(sonuc.error || "")) erisimYokUyarisi();
       return;
     }
     const ilkKurulum = !sonuc.veri;
+    if (__personelModu) personelModuAyarla(false); // bu cihaza artık tam yetkili kullanıcı girdi
     if (sonuc.veri) data = saglaId(sonuc.veri);
     try { localStorage.setItem("raz-data-v1", JSON.stringify(data)); } catch(e) {}
     bulutHazir = true;
@@ -968,16 +1011,26 @@ function erisimYokUyarisi() {
     + '</div>';
   document.body.appendChild(d);
 }
+function personelModuBaslat(mamul) {
+  personelModuAyarla(true);
+  try { localStorage.removeItem("raz-data-v1"); } catch(e) {} // bu cihazda mali veri kopyası kalmasın
+  data = personelBosVeri(mamul);
+  window.__raz2PersonelDegisti = liste => { data.mamul = personelBosVeri(liste).mamul; renderKorumali(); };
+  const el = document.getElementById("sync-badge");
+  if (el) { el.textContent = "● Personel girişi — sadece tartım"; el.style.color = "#4ADE80"; }
+  render();
+}
 function showSyncBadge(state) {
   const el = document.getElementById("sync-badge");
   if (!el) return;
   if (state === "syncing") { el.textContent = "⟳ Senkronize ediliyor…"; el.style.color = "#A79ECF"; }
-  else if (state === "ok") { el.textContent = "● Çevrimiçi — bulut senkron"; el.style.color = "#4ADE80"; }
+  else if (state === "ok") { el.textContent = __personelModu ? "● Personel girişi — sadece tartım" : "● Çevrimiçi — bulut senkron"; el.style.color = "#4ADE80"; }
   else { el.textContent = "● Çevrimdışı — " + (window.__fbDurum || "bağlantı bekleniyor"); el.style.color = "#F87171"; }
 }
 
 // secenek.topluIzin: çok sayıda kaydı silen işlem (yedekten geri yükleme) için emniyet kilidini açar
 async function save(secenek) {
+  if (__personelModu) return; // personel sadece tartım yapar; veritabanına yazma izni de yoktur
   try { localStorage.setItem("raz-data-v1", JSON.stringify(data)); } catch(e) {}
   if (!bulutHazir || !window.__raz2Kaydet) {
     toast("Yalnız bu cihaza kaydedildi — bulut bağlantısı bekleniyor");
@@ -1071,12 +1124,13 @@ function render() {
   document.getElementById("hdr-kasa").style.color = H.bakiye >= 0 ? "#4ADE80" : "#F87171";
   const gizliIkon = document.getElementById("gizli-toggle");
   if (gizliIkon) gizliIkon.textContent = gizliMod ? "🙈" : "👁️";
-  const anaTabs = [["ozet","Özet"],["yeni","+ Kayıt"],["tartim","Tartım"],["uretim","Üretim"],["hareketler","Hareketler"],["stok","Stok"]];
-  const digerTabs = [["musteriler","Müşteriler"],["krediler","Krediler"],["notlar","Notlar"],["maliyet","Maliyet"],["aylik","Aylık"],["gecmis","Geçmiş"]];
+  if (__personelModu) { tab = "tartim"; digerAcik = false; }
+  const anaTabs = __personelModu ? [["tartim","Tartım"]] : [["ozet","Özet"],["yeni","+ Kayıt"],["tartim","Tartım"],["uretim","Üretim"],["hareketler","Hareketler"],["stok","Stok"]];
+  const digerTabs = __personelModu ? [] : [["musteriler","Müşteriler"],["krediler","Krediler"],["notlar","Notlar"],["maliyet","Maliyet"],["aylik","Aylık"],["gecmis","Geçmiş"]];
   const digerAktif = digerTabs.some(t => t[0] === tab);
   document.getElementById("nav").innerHTML = anaTabs.map(t =>
     '<button class="tab' + (tab===t[0]?" on":"") + '" onclick="setTab(\''+t[0]+'\')">'+t[1]+'</button>').join("")
-    + '<button class="tab' + (digerAktif?" on":"") + '" onclick="digerAcik=!digerAcik;render()">Diğer '+(digerAktif?"▴":"▾")+'</button>';
+    + (digerTabs.length ? '<button class="tab' + (digerAktif?" on":"") + '" onclick="digerAcik=!digerAcik;render()">Diğer '+(digerAktif?"▴":"▾")+'</button>' : '');
   const eskiMenu = document.getElementById("diger-menu");
   if (eskiMenu) eskiMenu.remove();
   if (digerAcik) {
@@ -1108,7 +1162,7 @@ function render() {
   else if (tab === "gecmis") m.innerHTML = rGecmis();
 }
 
-function setTab(t) { tab = t; duzenleIdx = null; digerAcik = false; render(); if (t === "gecmis") gecmisYukle(); }
+function setTab(t) { if (__personelModu) t = "tartim"; tab = t; duzenleIdx = null; digerAcik = false; render(); if (t === "gecmis") gecmisYukle(); }
 
 function renderKorumali() {
   const el = document.activeElement;
@@ -3028,8 +3082,8 @@ function rTartim() {
   html += '<div class="card"><button class="chip" onclick="tartimGrupEkle()">+ Farklı Ürün Ekle</button>'
     + '<div class="mini" style="margin-top:6px">Aynı tartım partisinde birden fazla ürün/genişlik varsa buradan ekle — her biri satışa ayrı kalem olarak aktarılır, masura hesabı hiçbirini karıştırmaz.</div></div>';
 
-    html += '<div class="card"><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="chip" style="color:var(--green);border-color:var(--green)" onclick="tartimSatisaAktar()">→ Satış Kaydına Aktar</button><button class="chip" style="color:var(--blue);border-color:var(--blue)" onclick="tartimStogaEkle()">➕ Stoğa Ekle (Üretim) — <span id="t-aksiyon-ozet">'+oz.adet+' bobin · '+fmtKg(oz.brutT)+' kg</span></button><button class="chip" onclick="tartimYazdir()">🖨 A4 Yazdır / PDF</button><button class="chip" onclick="tartimPdfPaylas()">📤 PDF Kaydet / Paylaş</button><button class="chip" style="color:var(--red);border-color:var(--red)" onclick="tartimTemizle()">Temizle</button></div></div>';
-    html += '<div class="mini" style="margin-top:-6px;margin-bottom:12px;padding:0 4px"><b>Stoğa Ekle</b> = üretimden gelen bobinler stok adedine eklenir · <b>Satışa Aktar</b> = satış kaydına geçer, kaydedince stoktan düşer · iki durumda da liste durur, A4/PDF çıktısını alabilirsin</div>';
+    html += '<div class="card"><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="chip personel-gizle" style="color:var(--green);border-color:var(--green)" onclick="tartimSatisaAktar()">→ Satış Kaydına Aktar</button><button class="chip personel-gizle" style="color:var(--blue);border-color:var(--blue)" onclick="tartimStogaEkle()">➕ Stoğa Ekle (Üretim) — <span id="t-aksiyon-ozet">'+oz.adet+' bobin · '+fmtKg(oz.brutT)+' kg</span></button><button class="chip" onclick="tartimYazdir()">🖨 A4 Yazdır / PDF</button><button class="chip" onclick="tartimPdfPaylas()">📤 PDF Kaydet / Paylaş</button><button class="chip" style="color:var(--red);border-color:var(--red)" onclick="tartimTemizle()">Temizle</button></div></div>';
+    html += '<div class="mini personel-gizle" style="margin-top:-6px;margin-bottom:12px;padding:0 4px"><b>Stoğa Ekle</b> = üretimden gelen bobinler stok adedine eklenir · <b>Satışa Aktar</b> = satış kaydına geçer, kaydedince stoktan düşer · iki durumda da liste durur, A4/PDF çıktısını alabilirsin</div>';
   return html;
 }
 
