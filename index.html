@@ -615,6 +615,16 @@ window.__tartimOnayDurum = async function(id, durum) {
   try { await setDoc(doc(db, ONAY_KOL, id), { durum, isleyen: kullaniciAdi(), islemZamani: new Date().toISOString() }, { merge: true }); return { ok: true }; }
   catch(e) { return { ok: false, hata: (e && e.code) || String(e) }; }
 };
+// FİRMA ADLARI: personelin tartımda firma önerisi görebilmesi için yönetici paneli satış müşterilerinin SADECE adlarını
+// ayrı bir belgeye yazar (tutar, tarih, başka hiçbir bilgi yok). Personel yalnızca bu belgeyi okuyabilir.
+const FIRMA_REF = doc(db, "raz_ortak", "firmalar");
+window.__firmaAdlariYaz = async function(adlar) {
+  try { await setDoc(FIRMA_REF, { adlar, guncel: new Date().toISOString() }); return true; } catch(e) { console.error("Firma adları yazılamadı:", e); return false; }
+};
+window.__firmaAdlariDinle = function(cb) {
+  try { return onSnapshot(FIRMA_REF, b => cb(b.exists() && Array.isArray(b.data().adlar) ? b.data().adlar : []), err => console.error("Firma adları:", err)); }
+  catch(e) { console.error(e); }
+};
 window.__raz2Kaydet = kaydet;
 window.__raz2KullaniciAdi = kullaniciAdi;
 window.__raz2BulutVerisi = function() { return veriyeCevir(); };
@@ -1010,6 +1020,7 @@ async function load() {
     // Günlük otomatik yedek (o gün için henüz yoksa oluşturur)
     try { window.__fbYedekAl(yerelTarihStr(), JSON.stringify(data)); } catch(e) {}
     try { window.__raz2CopTemizle(); } catch(e) {}
+    setTimeout(firmaAdlariniPaylas, 3000);
     // Personelden gelen tartımlar (onay bekleyenler) canlı dinlenir
     try { if (window.__tartimOnayDinle && !window.__onayDinleniyor) { window.__onayDinleniyor = true; window.__tartimOnayDinle(tartimOnaylarGeldi); } } catch(e) {}
     // Canlı dinleme: başka cihaz kaydettiğinde sadece gerçekten değişen kayıtlar gelir
@@ -1049,6 +1060,7 @@ function personelModuBaslat(mamul) {
   try { localStorage.removeItem("raz-data-v1"); } catch(e) {} // bu cihazda mali veri kopyası kalmasın
   data = personelBosVeri(mamul);
   window.__raz2PersonelDegisti = liste => { data.mamul = personelBosVeri(liste).mamul; renderKorumali(); };
+  try { if (window.__firmaAdlariDinle && !window.__firmaDinleniyor) { window.__firmaDinleniyor = true; window.__firmaAdlariDinle(adlar => { __personelFirmalar = adlar; }); } } catch(e) {}
   try { if (window.__tartimGonderdiklerimDinle && !window.__onayDinleniyor) { window.__onayDinleniyor = true; window.__tartimGonderdiklerimDinle(liste => { __tartimGonderdiklerim = liste; if (tab === "tartim") renderKorumali(); }); } } catch(e) {}
   const el = document.getElementById("sync-badge");
   if (el) { el.textContent = "● Personel girişi — sadece tartım"; el.style.color = "#4ADE80"; }
@@ -1085,6 +1097,7 @@ async function save(secenek) {
     return;
   }
   if (sonuc.ok) {
+    firmaAdlariniPaylas();
     toast(sonuc.bekliyor ? "✓ Kaydedildi — internet gelince buluta gönderilecek" : "✓ Kaydedildi");
     showSyncBadge(sonuc.bekliyor ? "off" : "ok");
   } else {
@@ -1500,9 +1513,28 @@ function rYeni() {
 }
 
 function isimListesi() {
+  if (__personelModu) return __personelFirmalar.slice();
   const s = new Set();
   data.hareketler.forEach(h => { if (h.aciklama) s.add(h.aciklama); });
   return Array.from(s);
+}
+// Personelle paylaşılan liste: sadece satış müşterilerinin adları (gider/kredi/maaş adları değil)
+let __personelFirmalar = [];
+function satisMusteriAdlari() {
+  const s = new Set();
+  data.hareketler.forEach(h => {
+    if (h.gelir && h.aciklama && (h.kategori === "Satış-Fatura" || h.kategori === "Perakende Satış")) s.add(normMusteri(String(h.aciklama).trim()));
+  });
+  return Array.from(s).filter(Boolean).sort((a, b) => a.localeCompare(b, "tr"));
+}
+// Yönetici açılışta ve her kayıttan sonra listeyi günceller; değişmediyse yazmaz
+let __firmaAdlariSon = null;
+function firmaAdlariniPaylas() {
+  if (__personelModu || !bulutHazir || !window.__firmaAdlariYaz) return;
+  const adlar = satisMusteriAdlari(), j = JSON.stringify(adlar);
+  if (j === __firmaAdlariSon) return;
+  __firmaAdlariSon = j;
+  window.__firmaAdlariYaz(adlar).then(ok => { if (!ok) __firmaAdlariSon = null; });
 }
 
 function aciklamaInputDegisti(v) {
