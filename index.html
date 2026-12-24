@@ -930,6 +930,7 @@ function saglaId(d) {
   if (!d.sayimlar) d.sayimlar = [];
   if (!d.cariBakiyeler) d.cariBakiyeler = {}; // müşteri fazla ödemesi (kredi) — bir sonraki faturaya otomatik düşer
   if (!d.uretimEmirleri) d.uretimEmirleri = []; // üretime verilmiş, stoğa eklenmeyi bekleyen emirler
+  if (!d.bekleyenTartimlar) d.bekleyenTartimlar = []; // kaydedilmiş, satışa aktarılmayı bekleyen tartımlar
   if (!d.personeller) d.personeller = []; // maaş bordrosu — Krediler'deki gibi tek dokunuşla ödeme kaydı
   // Genişlik eşlemeleri artık KALİTE BAZLI ({kalite: {normGenislik: hedefGenislik}}) — çünkü aynı özel
   // etiket (ör. "70-50") farklı kalitelerde farklı masuraya karşılık gelebilir. Eski (tek seviyeli) format
@@ -1172,7 +1173,7 @@ function render() {
   const gizliIkon = document.getElementById("gizli-toggle");
   if (gizliIkon) gizliIkon.textContent = gizliMod ? "🙈" : "👁️";
   if (__personelModu) { tab = "tartim"; digerAcik = false; }
-  const anaTabs = __personelModu ? [["tartim","Tartım"]] : [["ozet","Özet"],["yeni","+ Kayıt"],["tartim","Tartım" + (__tartimOnaylar.length ? " 📨" + __tartimOnaylar.length : "")],["uretim","Üretim"],["hareketler","Hareketler"],["stok","Stok"]];
+  const anaTabs = __personelModu ? [["tartim","Tartım"]] : [["ozet","Özet"],["yeni","+ Kayıt"],["tartim","Tartım" + (__tartimOnaylar.length ? " 📨" + __tartimOnaylar.length : "") + ((data.bekleyenTartimlar || []).length ? " 🧾" + data.bekleyenTartimlar.length : "")],["uretim","Üretim"],["hareketler","Hareketler"],["stok","Stok"]];
   const digerTabs = __personelModu ? [] : [["musteriler","Müşteriler"],["krediler","Krediler"],["notlar","Notlar"],["maliyet","Maliyet"],["aylik","Aylık"],["gecmis","Geçmiş"]];
   const digerAktif = digerTabs.some(t => t[0] === tab);
   document.getElementById("nav").innerHTML = anaTabs.map(t =>
@@ -1435,7 +1436,9 @@ function rOzet(H) {
 function rYeni() {
   const gelirMi = form.tur === "GELİR";
   const kats = gelirMi ? GELIR_KAT : GIDER_KAT;
-  let html = '<div class="card"><div class="mtitle">Yeni Kayıt</div><div class="formgrid">';
+  let html = '<div class="card"><div class="mtitle">Yeni Kayıt</div>'
+    + (form.kaynakTartimIds && form.kaynakTartimIds.length ? '<div class="uyari"><span class="uyari-ikon">🧾</span><span>Bu satış <b>' + form.kaynakTartimIds.length + ' bekleyen tartımdan</b> hazırlandı. Kaydedince o tartımlar "satışa aktarılacaklar" listesinden düşer.</span></div>' : '')
+    + '<div class="formgrid">';
   html += '<div style="display:flex;gap:10px"><button class="turbtn'+(gelirMi?" gelir-on":"")+'" onclick="setTur(\'GELİR\')">▲ GELİR</button><button class="turbtn'+(!gelirMi?" gider-on":"")+'" onclick="setTur(\'GİDER\')">▼ GİDER</button></div>';
   html += '<div class="row2">';
   html += '<div><div class="mini" style="margin-bottom:5px">Tarih</div><input type="date" id="f-tarih" value="'+form.tarih+'" onchange="fSet(\'tarih\',this.value)"></div>';
@@ -1817,6 +1820,9 @@ function kayitOlustur(form, ek, secenek) {
 function kaydet() {
   const sonuc = kayitOlustur(form);
   if (!sonuc) return;
+  if (form.kaynakTartimIds && form.kaynakTartimIds.length) {
+    data.bekleyenTartimlar = (data.bekleyenTartimlar || []).filter(t => form.kaynakTartimIds.indexOf(t.__id) < 0);
+  }
   save();
   resetForm();
   toast("✓ Kayıt eklendi"+sonuc.cariMesaji);
@@ -2804,6 +2810,7 @@ function tartimSatirEkleDom(gi, v) {
   const ePill = document.getElementById("t-gpill-" + gi); if (ePill) ePill.textContent = goz.adet + " bobin · " + fmtKg(goz.brutT) + " kg";
   const eBtn = document.getElementById("t-aksiyon-ozet"); if (eBtn) eBtn.textContent = oz.adet + " bobin · " + fmtKg(oz.brutT) + " kg";
   const eOnay = document.getElementById("t-onay-ozet"); if (eOnay) eOnay.textContent = oz.adet + " bobin · " + fmtKg(oz.brutT) + " kg";
+  const eKay = document.getElementById("t-kaydet-ozet"); if (eKay) eKay.textContent = oz.adet + " bobin · " + fmtKg(oz.brutT) + " kg";
   return true;
 }
 
@@ -2834,6 +2841,96 @@ function tartimStogaEkle() {
   save();
   render();
   toast("✓ Stoğa eklendi — stok güncellendi");
+}
+
+// ============ BEKLEYEN TARTIMLAR (satışa aktarılacaklar) ============
+// Tartım "Kaydet" ile buluta kaydedilir, ekran boşalır; satış kaydı sonra, istenince bu listeden yapılır.
+// Ürünler cihazdan bağımsız olsun diye sıra no yerine ürün kimliğiyle (urunId) saklanır.
+let __bekSecili = [];
+function bekleyenGruplar(t) { // kayıttaki grupları tartım ekranının biçimine çevirir (stokIdx)
+  return (t.gruplar || []).map(g => { const i = data.mamul.findIndex(m => m.__id === g.urunId); return { stokIdx: i >= 0 ? String(i) : "", urunAd: g.urunAd, satirlar: (g.satirlar || []).map(r => Object.assign({}, r)) }; });
+}
+function bekleyenOzet(t) { let adet = 0, kg = 0; (t.gruplar || []).forEach(g => (g.satirlar || []).forEach(r => { adet++; kg += r.brut || 0; })); return { adet, kg }; }
+function tartimiBekleyeneKaydet() {
+  const dolu = tartim.gruplar.filter(g => g.satirlar.length);
+  if (!dolu.length) { toast("Önce bobin tart ya da barkod okut"); return; }
+  if (!String(tartim.firma || "").trim()) { toast("Firma adını yaz"); const f = document.getElementById("t-firma"); if (f) f.focus(); return; }
+  if (dolu.some(g => !data.mamul[parseInt(g.stokIdx)])) { toast("Her ürün grubunda stok ürününü seç"); return; }
+  const kayit = { __id: "bt_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), firma: String(tartim.firma).trim(), tarih: tartim.tarih,
+    zaman: new Date().toISOString(), kaynak: tartim.gelenAd || "",
+    gruplar: dolu.map(g => { const m = data.mamul[parseInt(g.stokIdx)]; return { urunId: m.__id, urunAd: mamulEtiket(m), satirlar: g.satirlar.map(r => { const o = { brut: r.brut }; if (r.kod) o.kod = r.kod; if (r.tekrar) o.tekrar = true; return o; }) }; }) };
+  if (!data.bekleyenTartimlar) data.bekleyenTartimlar = [];
+  data.bekleyenTartimlar.push(kayit);
+  save();
+  const oz = bekleyenOzet(kayit);
+  tartim = { firma: "", tarih: yerelTarihStr(), gruplar: [ { stokIdx: "", satirlar: [] } ] };
+  tartimKaydet(); render(); window.scrollTo(0, 0);
+  toast("✓ " + kayit.firma + " · " + oz.adet + " bobin kaydedildi — satışa aktarılacaklarda bekliyor");
+}
+function bekleyenSec(id, acik) {
+  __bekSecili = acik ? __bekSecili.concat([id]) : __bekSecili.filter(x => x !== id);
+  const say = document.getElementById("bek-aktar-say"); if (say) say.textContent = __bekSecili.length;
+}
+function bekleyenleriSatisaAktar(tekId) {
+  const ids = tekId ? [tekId] : __bekSecili.slice();
+  const liste = (data.bekleyenTartimlar || []).filter(t => ids.indexOf(t.__id) >= 0);
+  if (!liste.length) { toast("Satışa aktarılacak tartımı seç"); return; }
+  const firmalar = Array.from(new Set(liste.map(t => normMusteri(t.firma))));
+  if (firmalar.length > 1 && !confirm("Farklı firmaların tartımlarını seçtin (" + firmalar.join(", ") + "). Hepsi " + liste[0].firma + " adına tek satış olsun mu?")) return;
+  // Aynı ürünün satırları tek kalemde birleşir
+  const birlesik = {};
+  liste.forEach(t => bekleyenGruplar(t).forEach(g => { const k = g.stokIdx || ("?" + g.urunAd); (birlesik[k] = birlesik[k] || { stokIdx: g.stokIdx, urunAd: g.urunAd, satirlar: [] }).satirlar.push(...g.satirlar); }));
+  const gruplar = Object.values(birlesik);
+  const yok = gruplar.filter(g => !g.stokIdx);
+  if (yok.length) { alert("Şu ürün(ler) stokta bulunamadı: " + yok.map(g => g.urunAd).join(", ") + ". Tartımı \"Düzenle\" ile açıp ürünü seç."); return; }
+  const tarihler = liste.map(t => t.tarih).filter(Boolean).sort();
+  satisFormunaAktar({ firma: liste[0].firma, tarih: tarihler[tarihler.length - 1], gruplar }, liste.map(t => t.__id));
+  __bekSecili = [];
+}
+function bekleyenDuzenle(id) {
+  const t = (data.bekleyenTartimlar || []).find(x => x.__id === id); if (!t) return;
+  if (tartimOzetHesapla().adet && !confirm("Ekrandaki tartım silinip yerine " + t.firma + " tartımı açılsın mı?")) return;
+  tartim = { firma: t.firma, tarih: t.tarih || yerelTarihStr(), gelenAd: t.kaynak || "", gruplar: bekleyenGruplar(t).map(g => ({ stokIdx: g.stokIdx, satirlar: g.satirlar })) };
+  if (!tartim.gruplar.length) tartim.gruplar = [ { stokIdx: "", satirlar: [] } ];
+  data.bekleyenTartimlar = data.bekleyenTartimlar.filter(x => x.__id !== id);
+  tartimKaydet(); save(); render(); window.scrollTo(0, 0);
+  toast("Tartım düzenleme için açıldı — bitince yine \"Kaydet\"e bas");
+}
+function bekleyenFis(id) {
+  const t = (data.bekleyenTartimlar || []).find(x => x.__id === id); if (!t) return;
+  const eski = tartim;
+  tartim = { firma: t.firma, tarih: t.tarih, gruplar: bekleyenGruplar(t).map(g => ({ stokIdx: g.stokIdx, satirlar: g.satirlar })) };
+  try { tartimYazdir(); } finally { tartim = eski; }
+}
+function bekleyenSil(id) {
+  const t = (data.bekleyenTartimlar || []).find(x => x.__id === id); if (!t) return;
+  const oz = bekleyenOzet(t);
+  if (!confirm(t.firma + " — " + oz.adet + " bobin · " + fmtKg(oz.kg) + " kg tartımı silinsin mi? (Satış kaydı yapılmaz)")) return;
+  data.bekleyenTartimlar = data.bekleyenTartimlar.filter(x => x.__id !== id);
+  save(); render();
+}
+function rBekleyenTartimlar() {
+  const liste = (data.bekleyenTartimlar || []).slice().sort((a, b) => String(b.zaman).localeCompare(String(a.zaman)));
+  if (__personelModu || !liste.length) return "";
+  __bekSecili = __bekSecili.filter(id => liste.some(t => t.__id === id));
+  let h = '<div class="card" style="border:1.5px solid var(--green)"><div class="mtitle">🧾 Satışa Aktarılacak Tartımlar <span class="pill">' + liste.length + '</span></div>'
+    + '<div class="mini" style="margin-bottom:10px">Aynı firmanın tartımlarını işaretleyip tek satışta birleştirebilirsin. Satışı kaydedince buradan düşerler.</div>';
+  liste.forEach(t => {
+    const oz = bekleyenOzet(t), sec = __bekSecili.indexOf(t.__id) >= 0;
+    h += '<div style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px;background:#1B1D28;display:flex;gap:10px;align-items:flex-start">'
+      + '<input type="checkbox" aria-label="' + esc(t.firma) + ' tartımını seç"' + (sec ? ' checked' : '') + ' onchange="bekleyenSec(\'' + t.__id + '\',this.checked)" style="width:22px;height:22px;margin-top:2px;flex-shrink:0">'
+      + '<div style="flex:1;min-width:0">'
+      + '<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><b style="font-size:15px">' + esc(t.firma) + '</b><span class="mini">' + (t.tarih ? fmtTarih(t.tarih) : "") + (t.kaynak ? ' · ' + esc(t.kaynak) : '') + '</span></div>'
+      + '<div class="mini" style="margin:3px 0 8px">' + (t.gruplar || []).map(g => esc(g.urunAd) + ': <b>' + (g.satirlar || []).length + '</b> bobin').join(" · ") + ' — <b>' + oz.adet + ' bobin · ' + fmtKg(oz.kg) + ' kg</b></div>'
+      + '<div style="display:flex;gap:6px;flex-wrap:wrap">'
+      + '<button class="chip" style="color:var(--green);border-color:var(--green)" onclick="bekleyenleriSatisaAktar(\'' + t.__id + '\')">→ Satışa aktar</button>'
+      + '<button class="chip" onclick="bekleyenFis(\'' + t.__id + '\')">🖨 Fiş</button>'
+      + '<button class="chip" onclick="bekleyenDuzenle(\'' + t.__id + '\')">Düzenle</button>'
+      + '<button class="chip" style="color:var(--red);border-color:var(--red)" onclick="bekleyenSil(\'' + t.__id + '\')">Sil</button>'
+      + '</div></div></div>';
+  });
+  if (liste.length > 1) h += '<button class="btn" style="background:var(--green)" onclick="bekleyenleriSatisaAktar()">→ İşaretli <span id="bek-aktar-say">' + __bekSecili.length + '</span> tartımı tek satışta aktar</button>';
+  return h + '</div>';
 }
 
 // ============ TARTIM ONAYI ============
@@ -2870,23 +2967,20 @@ async function tartimOnayaGonder() {
   toast(sonuc.bekliyor ? "✓ Kaydedildi — internet gelince onaya gidecek" : "✓ Onaya gönderildi");
 }
 // Yönetici: gelen tartımı tartım ekranına açar (yazdır / PDF / satışa aktar / stoğa ekle oradan) ve onaylandı işaretler
+// Yönetici: personelin tartımını onaylar → "satışa aktarılacak tartımlar" listesine geçer
 async function tartimOnayAc(id) {
   const x = __tartimOnaylar.find(y => y.id === id); if (!x) return;
-  if (tartimOzetHesapla().adet && !confirm("Ekrandaki tartım silinip yerine " + x.firma + " tartımı açılsın mı?")) return;
-  const bulunamayan = [];
-  tartim = { firma: x.firma || "", tarih: x.tarih || yerelTarihStr(), gelenId: x.id,
-    gruplar: (x.gruplar || []).map(g => {
-      const i = data.mamul.findIndex(m => m.__id === g.urunId);
-      if (i < 0) bulunamayan.push(g.urunAd);
-      return { stokIdx: i >= 0 ? String(i) : "", satirlar: (g.satirlar || []).map(r => Object.assign({}, r)) };
-    }) };
-  if (!tartim.gruplar.length) tartim.gruplar = [ { stokIdx: "", satirlar: [] } ];
-  tartimKaydet();
+  if (!data.bekleyenTartimlar) data.bekleyenTartimlar = [];
+  if (!data.bekleyenTartimlar.some(t => t.onayId === id)) {
+    data.bekleyenTartimlar.push({ __id: "bt_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), onayId: id, firma: x.firma || "", tarih: x.tarih || yerelTarihStr(),
+      zaman: x.zaman || new Date().toISOString(), kaynak: x.gonderenAd || x.gonderen || "",
+      gruplar: (x.gruplar || []).map(g => ({ urunId: g.urunId, urunAd: g.urunAd, satirlar: (g.satirlar || []).map(r => Object.assign({}, r)) })) });
+    save();
+  }
   const r = window.__tartimOnayDurum ? await window.__tartimOnayDurum(id, "onaylandi") : { ok: false, hata: "bağlantı yok" };
+  __tartimOnaylar = __tartimOnaylar.filter(y => y.id !== id);
   render();
-  window.scrollTo(0, 0);
-  if (bulunamayan.length) alert("Şu ürün(ler) stokta bulunamadı, ürünü elle seç:\n• " + bulunamayan.join("\n• "));
-  toast(r.ok ? "✓ " + x.firma + " tartımı açıldı ve onaylandı — yazdırabilirsin" : "Açıldı ama onay işaretlenemedi: " + r.hata);
+  toast(r.ok ? "✓ " + x.firma + " onaylandı — satışa aktarılacaklara eklendi" : "Listeye eklendi ama onay işaretlenemedi: " + r.hata);
 }
 async function tartimOnayReddet(id) {
   const x = __tartimOnaylar.find(y => y.id === id); if (!x) return;
@@ -2910,9 +3004,9 @@ function rTartimOnaylar() {
         + '<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><b style="font-size:15px">' + esc(x.firma) + '</b><span class="mini">' + (x.tarih ? fmtTarih(x.tarih) : "") + ' · gönderen: <b>' + esc(x.gonderenAd || x.gonderen) + '</b></span></div>'
         + '<div class="mini" style="margin:4px 0 8px">' + (x.gruplar || []).map(g => esc(g.urunAd) + ': <b>' + (g.satirlar || []).length + '</b> bobin').join(" · ") + ' — toplam <b>' + o.adet + ' bobin · ' + fmtKg(o.kg) + ' kg</b>'
         + ((x.gruplar || []).some(g => (g.satirlar || []).some(r => r.tekrar)) ? ' · <span style="color:var(--amber)">⚠ aynı etiket uyarısı var</span>' : '') + '</div>'
-        + '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="chip" style="color:var(--green);border-color:var(--green)" onclick="tartimOnayAc(\'' + x.id + '\')">✓ Onayla ve Aç</button>'
+        + '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="chip" style="color:var(--green);border-color:var(--green)" onclick="tartimOnayAc(\'' + x.id + '\')">✓ Onayla</button>'
         + '<button class="chip" style="color:var(--red);border-color:var(--red)" onclick="tartimOnayReddet(\'' + x.id + '\')">Reddet</button></div></div>'; }).join("")
-    + '<div class="mini">"Onayla ve Aç" tartımı aşağıya açar: oradan A4 yazdır / PDF, Satışa Aktar ya da Stoğa Ekle yapabilirsin.</div></div>';
+    + '<div class="mini">"Onayla" tartımı aşağıdaki "Satışa Aktarılacak Tartımlar" listesine ekler: oradan fiş yazdırır, düzenler ya da satışa aktarırsın.</div></div>';
 }
 function tartimTemizle() {
   if (!confirm("Tüm tartım satırları (tüm ürünler) silinsin mi?")) return;
@@ -3145,21 +3239,25 @@ function yazdirLinkGoster(url, baslik, butonMetni) {
 
 function tartimSatisaAktar() {
   if (!tartimOzetHesapla().adet) { toast("Önce kg gir ya da barkod okut"); return; }
-  const oz = tartimOzetHesapla();
-  if (!oz.adet) { toast("Önce tartım girin"); return; }
-  // Her ürün grubu için ayrı ayrı doğrulama — hangi grupta eksik varsa açıkça söyle.
-  const gecerliGruplar = tartim.gruplar.filter(g => g.satirlar.length > 0);
+  satisFormunaAktar(tartim, null);
+}
+// Bir tartımı (ekrandaki ya da bekleyenlerden birleştirilmiş) satış formuna doldurur.
+// kaynakIdler: bekleyen tartımlardan geliyorsa onların kimlikleri — satış kaydedilince bekleyenlerden düşer.
+function satisFormunaAktar(kaynak, kaynakIdler) {
+  const gecerliGruplar = kaynak.gruplar.filter(g => g.satirlar.length > 0);
   if (!gecerliGruplar.length) { toast("Önce tartım girin"); return; }
-  const eksikStok = gecerliGruplar.some(g => g.stokIdx === "" || g.stokIdx == null);
+  const eksikStok = gecerliGruplar.some(g => g.stokIdx === "" || g.stokIdx == null || !data.mamul[parseInt(g.stokIdx)]);
   if (eksikStok) { toast("Bir veya daha fazla ürün grubunda Stok Ürünü seçilmemiş — stok düşümü ve masura raporu için her grup için zorunlu"); return; }
+  const oz = { brutT: gecerliGruplar.reduce((t, g) => t + tartimGrupOzetHesapla(g).brutT, 0) };
 
   resetForm();
+  form.kaynakTartimIds = kaynakIdler || null;
   form.tur = "GELİR";
   form.kategori = "Satış-Fatura";
-  form.aciklama = tartim.firma || "";
+  form.aciklama = kaynak.firma || "";
   form.tutar = "";
   form.satisKg = oz.brutT.toFixed(2).replace(".", ",");
-  form.tarih = tartim.tarih || form.tarih;
+  form.tarih = kaynak.tarih || form.tarih;
 
   // Her grup KENDİ ürününe göre ayrı bir kalem olur — masura hesabı (kalem bazlı) hiçbir ürünü
   // birbirine karıştırmaz, her kalemin kendi genişliği/kalitesi kendi kg'sine uygulanır.
@@ -3190,7 +3288,7 @@ function tartimSatisaAktar() {
 function rTartim() {
   if (!tartim) tartimYukle();
   const oz = tartimOzetHesapla();
-  let html = rTartimOnaylar() + '<div class="card"><div class="mtitle">Tartım Aracı <span class="pill">bobin kantarı</span></div><div class="formgrid">';
+  let html = rTartimOnaylar() + rBekleyenTartimlar() + '<div class="card"><div class="mtitle">Tartım Aracı <span class="pill">bobin kantarı</span></div><div class="formgrid">';
   html += '<div style="position:relative"><div class="mini" style="margin-bottom:5px">Firma</div><input type="text" id="t-firma" placeholder="ör. Gözükırmızı" value="'+esc(tartim.firma)+'" oninput="tartimFirmaDegisti(this.value)" autocomplete="off"><div id="t-firma-oneri" style="position:absolute;left:0;right:0;top:100%;z-index:20"></div></div>';
   html += '<div><div class="mini" style="margin-bottom:5px">Tarih</div><input type="date" value="'+tartim.tarih+'" onchange="tartimSet(\'tarih\',this.value)"></div>';
   html += '</div></div>';
@@ -3227,7 +3325,9 @@ function rTartim() {
   html += '<div class="card"><button class="chip" onclick="tartimGrupEkle()">+ Farklı Ürün Ekle</button>'
     + '<div class="mini" style="margin-top:6px">Aynı tartım partisinde birden fazla ürün/genişlik varsa buradan ekle — her biri satışa ayrı kalem olarak aktarılır, masura hesabı hiçbirini karıştırmaz.</div></div>';
 
-    html += '<div class="card"><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="chip personel-gizle" style="color:var(--green);border-color:var(--green)" onclick="tartimSatisaAktar()">→ Satış Kaydına Aktar</button><button class="chip personel-gizle" style="color:var(--blue);border-color:var(--blue)" onclick="tartimStogaEkle()">➕ Stoğa Ekle (Üretim) — <span id="t-aksiyon-ozet">'+oz.adet+' bobin · '+fmtKg(oz.brutT)+' kg</span></button><button class="chip personel-gizle" onclick="tartimYazdir()">🖨 A4 Yazdır / PDF</button><button class="chip personel-gizle" onclick="tartimPdfPaylas()">📤 PDF Kaydet / Paylaş</button>'
+    html += '<div class="card"><div style="display:flex;gap:8px;flex-wrap:wrap">'
+      + (__personelModu ? '' : '<button class="btn" style="background:var(--green);flex:1 1 100%" onclick="tartimiBekleyeneKaydet()">💾 Kaydet — sonra satışa aktar · <span id="t-kaydet-ozet">' + oz.adet + ' bobin · ' + fmtKg(oz.brutT) + ' kg</span></button>')
+      + '<button class="chip personel-gizle" style="color:var(--green);border-color:var(--green)" onclick="tartimSatisaAktar()">→ Hemen Satışa Aktar</button><button class="chip personel-gizle" style="color:var(--blue);border-color:var(--blue)" onclick="tartimStogaEkle()">➕ Stoğa Ekle (Üretim) — <span id="t-aksiyon-ozet">'+oz.adet+' bobin · '+fmtKg(oz.brutT)+' kg</span></button><button class="chip personel-gizle" onclick="tartimYazdir()">🖨 A4 Yazdır / PDF</button><button class="chip personel-gizle" onclick="tartimPdfPaylas()">📤 PDF Kaydet / Paylaş</button>'
       + (__personelModu ? '<button class="btn" style="background:var(--green);flex:1 1 100%" onclick="tartimOnayaGonder()">📨 Onaya Gönder — <span id="t-onay-ozet">' + oz.adet + ' bobin · ' + fmtKg(oz.brutT) + ' kg</span></button>' : '')
       + '<button class="chip" style="color:var(--red);border-color:var(--red)" onclick="tartimTemizle()">Temizle</button></div></div>';
     html += '<div class="mini personel-gizle" style="margin-top:-6px;margin-bottom:12px;padding:0 4px"><b>Stoğa Ekle</b> = üretimden gelen bobinler stok adedine eklenir · <b>Satışa Aktar</b> = satış kaydına geçer, kaydedince stoktan düşer · iki durumda da liste durur, A4/PDF çıktısını alabilirsin</div>';
